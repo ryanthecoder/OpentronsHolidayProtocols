@@ -112,45 +112,6 @@ def axis_to_queue_mapper(axes_data: list[float]) -> tuple[InputDirections, float
 
     return user_input_value
 
-def joystick_usb_reader(events: Any) -> tuple[InputDirections, float] | None:
-    """Sample a USB Joystick Controller, requires `pip install pygame`."""
-
-    joysticks = {}
-
-    # Event processing step.
-    # Possible joystick events: JOYAXISMOTION, JOYBALLMOTION, JOYBUTTONDOWN,
-    # JOYBUTTONUP, JOYHATMOTION, JOYDEVICEADDED, JOYDEVICEREMOVED
-    for event in events:
-        if event.type == pygame.JOYBUTTONDOWN:
-            if event.button == 0:
-                joystick = joysticks[event.instance_id]
-        # Handle hotplugging
-        if event.type == pygame.JOYDEVICEADDED:
-            # This event will be generated when the program starts for every
-            # joystick, filling up the list without needing to create them manually.
-            joy = pygame.joystick.Joystick(event.device_index)
-            joysticks[joy.get_instance_id()] = joy
-        if event.type == pygame.JOYDEVICEREMOVED:
-            del joysticks[event.instance_id]
-            
-
-    # For each joystick:
-    user_input_value = None
-    for joystick in joysticks.values():
-        # Usually axis run in pairs, up/down for one, and left/right for the other.
-
-        axes_data: list[float] = []
-        axes_data.append(joystick.get_axis(0)) # X Axis
-        axes_data.append(joystick.get_axis(1)) # Y Axis
-
-        user_input_value = axis_to_queue_mapper(axes_data)
-
-        # Quick drop the claw and end the game early if the "Drop" buttons are pressed
-        # NOTE: On the Joystick USB Controller, these are the two Blue buttons above the stick.
-        if joystick.get_button(0) == 1 or joystick.get_button(1) == 1:
-            user_input_value = (InputDirections.DROP_CLAW, 0)
-    return user_input_value
-
 
 def xbox_usb_reader(ep_in: Any) -> tuple[InputDirections, float]:
     """Background thread that reads raw USB packets and posts axis events."""
@@ -196,6 +157,7 @@ def run(ctx: ProtocolContext):
     # 5. At the end of the "Game" the protocol will cleanly teardown related device connections
 
     pygame.init()
+    pygame.joystick.init()
     dev = None # Optional Xbox Controller Interface
     ep_in = None
     if USER_XBOX_INPUT:
@@ -225,14 +187,35 @@ def run(ctx: ProtocolContext):
             # Send initialization packet so the controller starts sending stick/button data
             ep_out.write(XBOX_INIT_PACKET)
 
+    joy = None
+    if USER_JOYSTICK_INPUT:
+        joy = pygame.joystick.Joystick(0)
+        joy.init()
 
     def _get_input() -> tuple[InputDirections, float] | None:
         """Get the input based on global input source settings"""
         if USER_XBOX_INPUT:
             return xbox_usb_reader(ep_in)
         elif USER_JOYSTICK_INPUT:
-            events = pygame.event.get()
-            return joystick_usb_reader(events)
+            pygame.event.pump()
+            def _sample_joy():
+                user_input_value = None
+                if joy is not None:
+                    # Usually axis run in pairs, up/down for one, and left/right for the other.
+            
+                    axes_data: list[float] = []
+                    axes_data.append(joy.get_axis(0)) # X Axis
+                    axes_data.append(joy.get_axis(1)) # Y Axis
+            
+                    user_input_value = axis_to_queue_mapper(axes_data)
+            
+                    # Quick drop the claw and end the game early if the "Drop" buttons are pressed
+                    # NOTE: On the Joystick USB Controller, these are the two Blue buttons above the stick.
+                    if joy.get_button(0) == 1 or joy.get_button(1) == 1:
+                        user_input_value = (InputDirections.DROP_CLAW, 0)
+                return user_input_value
+            return _sample_joy()
+
         elif USE_TEST_INPUTS:
             if len(TEST_INPUTS) > 0:
                 return TEST_INPUTS.pop(0)
