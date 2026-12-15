@@ -8,6 +8,9 @@ import usb.core
 import usb.util
 import pygame
 
+# NOTE: If you want a nice front-end with game graphics to go with this, check out and
+# push the app build at: https://github.com/Opentrons/opentrons/tree/holiday-frontend
+
 metadata = {
     "protocolName": "Crane Game Protocol",
     "description": "Opentrons Crane Game to be played with an input system!",
@@ -230,23 +233,62 @@ def run(ctx: ProtocolContext):
         """Move the gripper towards the deck at it's current location, and then closes the jaws."""
 
         ctx.comment("grabbing") # NOTE: This is needed by the front end, don't delete!
-        ctx.robot.move_axes_to(
-            axis_map= {"Z_G": fake_plate.highest_z},
-        )
-        ctx.robot.close_gripper_jaw()
+        # If we stall while picking up a prize, just keep going and close the jaws
+        try:
+            ctx.robot.move_axes_to(
+                axis_map= {"Z_G": fake_plate.highest_z},
+            )
+        except Exception:
+            pass
+        try:
+            ctx.robot.close_gripper_jaw()
+        except Exception:
+            pass
 
     def _dump_prize():
         """Moves the gripper to the `Prize Chute` and lets go of whatever it has (or has not!)."""
         # NOTE: Weirdly enough, the WasteChute location isn't considered a valid `Location` type
         # todo(chb, 2026-11-13): Make a legit JIRA ticket about that one - thats a real bug
-        ctx.robot.move_to(
-            mount=Mount.EXTENSION, 
-            destination=Location(
-                point=Point(x=392.0, y=43.0, z=prize_chute.height + 20.0),
-                labware=None,
-            )
-        )
-        ctx.robot.open_gripper_jaw()
+
+        # Because we can stall while moving prizes, just attempt several times before giving up.
+        for i in range(5):
+            try:
+                ctx.robot.move_to(
+                    mount=Mount.EXTENSION, 
+                    destination=Location(
+                        point=Point(x=392.0, y=13.0, z=prize_chute.height + 5.0),
+                        labware=None,
+                    )
+                )
+                break
+            except Exception:
+                try:
+                    ctx.home()
+                except Exception:
+                    pass
+                pass
+
+        for i in range(5):
+            try:
+                ctx.robot.open_gripper_jaw()
+                try:
+                    # Slide to the right to knock any prize out of the paddles
+                    ctx.robot.move_to(
+                        mount=Mount.EXTENSION, 
+                        destination=Location(
+                            point=Point(x=542, y=13.0, z=prize_chute.height + 5.0),
+                            labware=None,
+                        )
+                    )
+                except Exception:
+                    pass
+                break
+            except Exception:
+                try:
+                    ctx.home()
+                except Exception:
+                    pass
+                pass
 
     # Gameplay Logic
     hw_api = ctx._core.get_hardware()
