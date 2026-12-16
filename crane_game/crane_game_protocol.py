@@ -1,5 +1,6 @@
 from opentrons.protocol_api import ProtocolContext
 from opentrons.types import Mount, Point, Location
+from opentrons.hardware_control.types import Axis
 from typing import Any
 import enum
 import time
@@ -158,185 +159,166 @@ def run(ctx: ProtocolContext):
     #    (2). Retract fully
     #    (3). Return to the Waste Chute (Prize Chute) and execute `open_gripper_jaw`
     # 5. At the end of the "Game" the protocol will cleanly teardown related device connections
-
-    pygame.init()
-    pygame.joystick.init()
-    dev = None # Optional Xbox Controller Interface
-    ep_in = None
-    if USER_XBOX_INPUT:
-        # Initialize the XBOX Controller
-            dev = usb.core.find(idVendor=VENDOR_ID, idProduct=PRODUCT_ID)
-            if dev is None:
-                print("Xbox controller not found on USB.")
-                return
-
-            # Claim interface 0 (main gamepad interface)
-            if dev.is_kernel_driver_active(0):
-                dev.detach_kernel_driver(0)
-            dev.set_configuration()
-            usb.util.claim_interface(dev, 0)
-
-            cfg = dev.get_active_configuration()
-            intf = cfg[(0, 0)]
-            ep_in = usb.util.find_descriptor(
-                intf,
-                custom_match=lambda e: usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_IN,
-            )
-            ep_out = usb.util.find_descriptor(
-                intf,
-                custom_match=lambda e: usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_OUT,
-            )
-
-            # Send initialization packet so the controller starts sending stick/button data
-            ep_out.write(XBOX_INIT_PACKET)
-
-    joy = None
-    if USER_JOYSTICK_INPUT:
-        joy = pygame.joystick.Joystick(0)
-        joy.init()
-
-    def _get_input() -> tuple[InputDirections, float] | None:
-        """Get the input based on global input source settings"""
+    try:
+        hw_api = ctx._core.get_hardware()
+        pygame.init()
+        pygame.joystick.init()
+        dev = None # Optional Xbox Controller Interface
+        ep_in = None
         if USER_XBOX_INPUT:
-            return xbox_usb_reader(ep_in)
-        elif USER_JOYSTICK_INPUT:
-            pygame.event.pump()
-            def _sample_joy():
-                user_input_value = None
-                if joy is not None:
-                    # Usually axis run in pairs, up/down for one, and left/right for the other.
-            
-                    axes_data: list[float] = []
-                    axes_data.append(joy.get_axis(0)) # X Axis
-                    axes_data.append(joy.get_axis(1)) # Y Axis
-            
-                    user_input_value = axis_to_queue_mapper(axes_data)
-            
-                    # Quick drop the claw and end the game early if the "Drop" buttons are pressed
-                    # NOTE: On the Joystick USB Controller, these are the two Blue buttons above the stick.
-                    if joy.get_button(0) == 1 or joy.get_button(1) == 1:
-                        user_input_value = (InputDirections.DROP_CLAW, 0)
-                return user_input_value
-            return _sample_joy()
+            # Initialize the XBOX Controller
+                dev = usb.core.find(idVendor=VENDOR_ID, idProduct=PRODUCT_ID)
+                if dev is None:
+                    print("Xbox controller not found on USB.")
+                    return
 
-        elif USE_TEST_INPUTS:
-            if len(TEST_INPUTS) > 0:
-                return TEST_INPUTS.pop(0)
-        return None
+                # Claim interface 0 (main gamepad interface)
+                if dev.is_kernel_driver_active(0):
+                    dev.detach_kernel_driver(0)
+                dev.set_configuration()
+                usb.util.claim_interface(dev, 0)
 
-    prize_chute = ctx.load_waste_chute()
-
-    # We load a fake plate to get a low but safe "grip height" off the deck
-    fake_plate = ctx.load_labware(load_name="opentrons_96_wellplate_200ul_pcr_full_skirt", location="A1")
-
-    def _grab_prize():
-        """Move the gripper towards the deck at it's current location, and then closes the jaws."""
-
-        ctx.comment("grabbing") # NOTE: This is needed by the front end, don't delete!
-        # If we stall while picking up a prize, just keep going and close the jaws
-        try:
-            ctx.robot.move_axes_to(
-                axis_map= {"Z_G": fake_plate.highest_z},
-            )
-        except Exception:
-            pass
-        try:
-            ctx.robot.close_gripper_jaw()
-        except Exception:
-            pass
-
-    def _dump_prize():
-        """Moves the gripper to the `Prize Chute` and lets go of whatever it has (or has not!)."""
-        # NOTE: Weirdly enough, the WasteChute location isn't considered a valid `Location` type
-        # todo(chb, 2026-11-13): Make a legit JIRA ticket about that one - thats a real bug
-
-        # Because we can stall while moving prizes, just attempt several times before giving up.
-        for i in range(5):
-            try:
-                ctx.robot.move_to(
-                    mount=Mount.EXTENSION, 
-                    destination=Location(
-                        point=Point(x=392.0, y=13.0, z=prize_chute.height + 5.0),
-                        labware=None,
-                    )
+                cfg = dev.get_active_configuration()
+                intf = cfg[(0, 0)]
+                ep_in = usb.util.find_descriptor(
+                    intf,
+                    custom_match=lambda e: usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_IN,
                 )
-                break
-            except Exception:
-                try:
-                    ctx.home()
-                except Exception:
-                    pass
-                pass
+                ep_out = usb.util.find_descriptor(
+                    intf,
+                    custom_match=lambda e: usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_OUT,
+                )
 
-        for i in range(5):
+                # Send initialization packet so the controller starts sending stick/button data
+                ep_out.write(XBOX_INIT_PACKET)
+
+        joy = None
+        if USER_JOYSTICK_INPUT:
+            joy = pygame.joystick.Joystick(0)
+            joy.init()
+
+        def _get_input() -> tuple[InputDirections, float] | None:
+            """Get the input based on global input source settings"""
+            if USER_XBOX_INPUT:
+                return xbox_usb_reader(ep_in)
+            elif USER_JOYSTICK_INPUT:
+                pygame.event.pump()
+                def _sample_joy():
+                    user_input_value = None
+                    if joy is not None:
+                        # Usually axis run in pairs, up/down for one, and left/right for the other.
+                
+                        axes_data: list[float] = []
+                        axes_data.append(joy.get_axis(0)) # X Axis
+                        axes_data.append(joy.get_axis(1)) # Y Axis
+                
+                        user_input_value = axis_to_queue_mapper(axes_data)
+                
+                        # Quick drop the claw and end the game early if the "Drop" buttons are pressed
+                        # NOTE: On the Joystick USB Controller, these are the two Blue buttons above the stick.
+                        if joy.get_button(0) == 1 or joy.get_button(1) == 1:
+                            user_input_value = (InputDirections.DROP_CLAW, 0)
+                    return user_input_value
+                return _sample_joy()
+
+            elif USE_TEST_INPUTS:
+                if len(TEST_INPUTS) > 0:
+                    return TEST_INPUTS.pop(0)
+            return None
+
+        prize_chute = ctx.load_waste_chute()
+
+        # We load a fake plate to get a low but safe "grip height" off the deck
+        fake_plate = ctx.load_labware(load_name="opentrons_96_wellplate_200ul_pcr_full_skirt", location="A1")
+
+        def _grab_prize():
+            """Move the gripper towards the deck at it's current location, and then closes the jaws."""
+
+            ctx.comment("grabbing") # NOTE: This is needed by the front end, don't delete!
+            # If we stall while picking up a prize, just keep going and close the jaws
             try:
-                ctx.robot.open_gripper_jaw()
-                try:
-                    # Slide to the right to knock any prize out of the paddles
-                    ctx.robot.move_to(
-                        mount=Mount.EXTENSION, 
-                        destination=Location(
-                            point=Point(x=542, y=13.0, z=prize_chute.height + 5.0),
-                            labware=None,
-                        )
-                    )
-                except Exception:
-                    pass
-                break
+                ctx.robot.move_axes_to(
+                    axis_map= {"Z_G": fake_plate.highest_z},
+                )
             except Exception:
-                try:
-                    ctx.home()
-                except Exception:
-                    pass
+                pass
+            try:
+                ctx.robot.close_gripper_jaw()
+            except Exception:
                 pass
 
-    # Gameplay Logic
-    hw_api = ctx._core.get_hardware()
-    ctx.home()
-    ctx.pause(msg="Begin Playing Crane Game")
-    start_time = time.monotonic()
-    while time.monotonic() - start_time <= PLAY_TIMER:
-        # Process user inputs to move the gantry around
-        input_result = _get_input()
-        if input_result is not None:
-            direction = input_result[0]
-            multiplier = input_result[1]
-            match direction:
-                case InputDirections.TOWARDS_REAR:
-                    hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=0, y=MIN_MOVE_DISTANCE * multiplier, z=0))
+        def _dump_prize():
+            """Moves the gripper to the `Prize Chute` and lets go of whatever it has (or has not!)."""
+            # NOTE: Weirdly enough, the WasteChute location isn't considered a valid `Location` type
+            # todo(chb, 2026-11-13): Make a legit JIRA ticket about that one - thats a real bug
 
-                case InputDirections.TOWARDS_FRONT:
-                    hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=0, y=(MIN_MOVE_DISTANCE * -1) * multiplier, z=0))
+            hw_api.home([Axis.Z_G])
+            ctx.robot.move_to(
+                mount=Mount.EXTENSION, 
+                destination=Location(
+                    point=Point(x=392.0, y=13.0, z=prize_chute.height + 5.0),
+                    labware=None,
+                )
+            )
 
-                case InputDirections.RIGHT:
-                    hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=MIN_MOVE_DISTANCE * multiplier, y=0, z=0))
-                    
-                case InputDirections.LEFT:
-                    hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=(MIN_MOVE_DISTANCE * -1) * multiplier, y=0, z=0))
-                    
-                case InputDirections.REAR_LEFT:
-                    hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=(MIN_MOVE_DISTANCE * -1) * multiplier, y=MIN_MOVE_DISTANCE * multiplier, z=0))
-                    
-                case InputDirections.REAR_RIGHT:
-                    hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=MIN_MOVE_DISTANCE * multiplier, y=MIN_MOVE_DISTANCE * multiplier, z=0))
-                    
-                case InputDirections.FRONT_LEFT:
-                    hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=(MIN_MOVE_DISTANCE * -1) * multiplier, y=(MIN_MOVE_DISTANCE * -1) * multiplier, z=0))
-                    
-                case InputDirections.FRONT_RIGHT:
-                    hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=MIN_MOVE_DISTANCE * multiplier, y=(MIN_MOVE_DISTANCE * -1) * multiplier, z=0))
+            ctx.robot.open_gripper_jaw()
+            # Slide to the right to knock any prize out of the paddles
+            ctx.robot.move_to(
+                mount=Mount.EXTENSION, 
+                destination=Location(
+                    point=Point(x=542, y=13.0, z=prize_chute.height + 5.0),
+                    labware=None,
+                )
+            )
 
-                case InputDirections.DROP_CLAW:
-                    # QUIT THE GAME EARLY, DROP THE CLAW!
-                    break
+        # Gameplay Logic
+        ctx.home()
+        ctx.pause(msg="Begin Playing Crane Game")
+        start_time = time.monotonic()
+        while time.monotonic() - start_time <= PLAY_TIMER:
+            # Process user inputs to move the gantry around
+            input_result = _get_input()
+            if input_result is not None:
+                direction = input_result[0]
+                multiplier = input_result[1]
+                match direction:
+                    case InputDirections.TOWARDS_REAR:
+                        hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=0, y=MIN_MOVE_DISTANCE * multiplier, z=0))
 
-    # Game timer has expired - attempt to grab and return a prize
-    _grab_prize()
-    _dump_prize()
+                    case InputDirections.TOWARDS_FRONT:
+                        hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=0, y=(MIN_MOVE_DISTANCE * -1) * multiplier, z=0))
 
-    ctx.comment("GAME OVER!!!! Hope you got something!")
+                    case InputDirections.RIGHT:
+                        hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=MIN_MOVE_DISTANCE * multiplier, y=0, z=0))
+                        
+                    case InputDirections.LEFT:
+                        hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=(MIN_MOVE_DISTANCE * -1) * multiplier, y=0, z=0))
+                        
+                    case InputDirections.REAR_LEFT:
+                        hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=(MIN_MOVE_DISTANCE * -1) * multiplier, y=MIN_MOVE_DISTANCE * multiplier, z=0))
+                        
+                    case InputDirections.REAR_RIGHT:
+                        hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=MIN_MOVE_DISTANCE * multiplier, y=MIN_MOVE_DISTANCE * multiplier, z=0))
+                        
+                    case InputDirections.FRONT_LEFT:
+                        hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=(MIN_MOVE_DISTANCE * -1) * multiplier, y=(MIN_MOVE_DISTANCE * -1) * multiplier, z=0))
+                        
+                    case InputDirections.FRONT_RIGHT:
+                        hw_api.move_rel(mount=Mount.EXTENSION, delta=Point(x=MIN_MOVE_DISTANCE * multiplier, y=(MIN_MOVE_DISTANCE * -1) * multiplier, z=0))
 
-    if USER_XBOX_INPUT and dev is not None:
-        usb.util.release_interface(dev, 0)
+                    case InputDirections.DROP_CLAW:
+                        # QUIT THE GAME EARLY, DROP THE CLAW!
+                        break
 
-    pygame.quit()
+        # Game timer has expired - attempt to grab and return a prize
+        _grab_prize()
+        _dump_prize()
+
+        ctx.comment("GAME OVER!!!! Hope you got something!")
+
+        if USER_XBOX_INPUT and dev is not None:
+            usb.util.release_interface(dev, 0)
+
+    finally:
+        # Make sure we release the joysticks
+        pygame.quit()
